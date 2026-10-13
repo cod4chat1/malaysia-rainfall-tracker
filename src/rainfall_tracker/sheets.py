@@ -2387,7 +2387,7 @@ class SheetStore:
             grid[row][label_column] = area
             grid[row][label_column + 1] = area in selected
 
-        focus_actual = _a1_column(DASHBOARD_FOCUS_START + 1)
+        daily_area_end = _a1_column(len(ANALYSIS_ORDER))
         current_area = _a1_column(DASHBOARD_CURRENT_START)
         current_mtd = _a1_column(DASHBOARD_CURRENT_START + 1)
         current_anomaly = _a1_column(DASHBOARD_CURRENT_START + 3)
@@ -2418,9 +2418,9 @@ class SheetStore:
             ],
             [
                 (
-                    f'=LOOKUP(2,1/(Dashboard_Data!{focus_actual}2:'
-                    f'{focus_actual}{last_daily}<>""),Dashboard_Data!'
-                    f'{focus_actual}2:{focus_actual}{last_daily})'
+                    f'=IFERROR(INDEX(Dashboard_Data!$B$2:${daily_area_end}${last_daily},'
+                    f'MATCH($B$7,Dashboard_Data!$A$2:$A${last_daily},0),'
+                    f'MATCH($B$4,Dashboard_Data!$B$1:${daily_area_end}$1,0)),"")'
                 ),
                 "",
                 lookup(current_ma7),
@@ -2628,3 +2628,4 @@ class SheetStore:
         ]
         self._batch_update(requests)
         return sum(end - start for start, end in ranges)
+

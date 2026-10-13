@@ -352,6 +352,39 @@ def test_dashboard_v2_supports_all_areas_and_separates_anomaly_from_trend():
     assert "trend compares" in explanation
 
 
+def test_latest_rainfall_card_uses_exact_latest_date_and_selected_area():
+    store = SheetStore(FakeService(), "sheet-id")
+    snapshot = DashboardSnapshot(
+        latest_date=date(2026, 10, 10),
+        baseline_start_year=2013,
+        baseline_end_year=2025,
+        daily_headers=[],
+        daily_rows=[],
+        monthly_headers=[],
+        monthly_rows=[],
+        ranking_headers=[],
+        ranking_rows=[],
+        heatmap_headers=[],
+        heatmap_rows=[],
+    )
+    expected = (
+        '=IFERROR(INDEX(Dashboard_Data!$B$2:$T$10001,'
+        'MATCH($B$7,Dashboard_Data!$A$2:$A$10001,0),'
+        'MATCH($B$4,Dashboard_Data!$B$1:$T$1,0)),"")'
+    )
+    for area in ("Johor", "Selangor", "Malaysia"):
+        for period in ("90 days", "1 year", "All"):
+            for frequency in ("Daily", "Monthly"):
+                controls = (area, period, frequency, {area})
+                first = store._dashboard_v2_main_values(snapshot, controls)
+                second = store._dashboard_v2_main_values(snapshot, controls)
+                assert first == second
+                assert first[0]["values"][6][1] == "=DATE(2026,10,10)"
+                cards = next(item for item in first if item["range"] == "Dashboard!A11:K13")
+                assert cards["values"][1][0] == expected
+                assert "LOOKUP(2" not in cards["values"][1][0]
+
+
 def test_calendar_migration_prepends_rows_and_updates_config_atomically():
     service = MigrationService()
     store = SheetStore(service, "sheet-id")
@@ -375,3 +408,4 @@ def test_calendar_migration_prepends_rows_and_updates_config_atomically():
         == "2013-01-01"
     )
     assert initialized == [date(2026, 8, 31)]
+
