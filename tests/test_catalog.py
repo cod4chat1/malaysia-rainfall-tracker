@@ -36,3 +36,60 @@ def test_replacement_rule_only_upgrades_preliminary_to_final():
     assert should_process("CHIRPS_V3_PRELIM_SAT", final)
     assert not should_process("CHIRPS_V3_FINAL_RNL", final)
 
+
+
+def test_final_cog_failure_uses_final_tif_and_caches_year(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable
+
+    client = CatalogClient()
+    day = date(2026, 12, 11)
+    calls = []
+
+    def listing(url):
+        calls.append(url)
+        if "/cogs/" in url:
+            raise CatalogUnavailable("primary failed")
+        if "/final/" in url:
+            return {day: url + "example.tif"}
+        return {day: url + "other.tif"}
+
+    monkeypatch.setattr(client, "_listing", listing)
+    asset = client.preferred_asset(day)
+    assert asset.status == "CHIRPS_V3_FINAL_RNL"
+    assert "/final/" in asset.url
+    assert client.preferred_asset(day) == asset
+    assert len(calls) == 3
+
+
+def test_both_final_catalogs_fail_but_prelim_can_fill_blanks(monkeypatch, caplog):
+    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable
+
+    client = CatalogClient()
+    day = date(2026, 12, 11)
+
+    def listing(url):
+        if "/final/" in url:
+            raise CatalogUnavailable("final unavailable")
+        return {day: url + "example.tif"}
+
+    monkeypatch.setattr(client, "_listing", listing)
+    asset = client.preferred_asset(day)
+    assert asset.status == "CHIRPS_V3_PRELIM_SAT"
+    assert should_process(None, asset)
+    assert not should_process("CHIRPS_V3_FINAL_RNL", asset)
+    assert "Rainfall source unavailable" in caplog.text
+
+
+def test_no_usable_catalog_raises_instead_of_quiet_no_data(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable
+
+    client = CatalogClient()
+
+    def listing(url):
+        if "/final/" in url:
+            raise CatalogUnavailable("final unavailable")
+        return {}
+
+    monkeypatch.setattr(client, "_listing", listing)
+    with pytest.raises(CatalogUnavailable, match="No usable"):
+        client.assets_for_year(2026)

@@ -48,7 +48,8 @@ def select_assets(
     *,
     max_dates: int,
 ) -> tuple[list[SourceAsset], list[date], list[date]]:
-    selected: list[SourceAsset] = []
+    fresh: list[SourceAsset] = []
+    revisions: list[SourceAsset] = []
     missing: list[date] = []
     skipped: list[date] = []
     for day in days:
@@ -56,13 +57,19 @@ def select_assets(
         if asset is None:
             missing.append(day)
         elif should_process(existing_statuses.get(day), asset):
-            selected.append(asset)
+            target = revisions if existing_statuses.get(day) else fresh
+            target.append(asset)
         else:
             skipped.append(day)
-    if len(selected) > max_dates:
-        skipped.extend(asset.day for asset in selected[max_dates:])
-        selected = selected[:max_dates]
-    return selected, missing, skipped
+    # Reserve enough room for a Preliminary release without dropping old
+    # Final revisions entirely. Backfill fresh dates oldest first.
+    reserved = min(len(fresh), max_dates, 5)
+    revision_count = min(len(revisions), max_dates - reserved)
+    fresh_count = min(len(fresh), max_dates - revision_count)
+    selected = fresh[:fresh_count] + revisions[:revision_count]
+    skipped.extend(asset.day for asset in fresh[fresh_count:])
+    skipped.extend(asset.day for asset in revisions[revision_count:])
+    return selected, missing, sorted(skipped)
 
 
 def process_assets(

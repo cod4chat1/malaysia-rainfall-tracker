@@ -46,6 +46,22 @@ def test_asset_selection_respects_status_and_run_cap():
         },
         max_dates=1,
     )
-    assert [asset.day for asset in selected] == [days[1]]
+    assert [asset.day for asset in selected] == [days[2]]
     assert missing == [days[3]]
-    assert set(skipped) == {days[0], days[2]}
+    assert set(skipped) == {days[0], days[1]}
+
+
+def test_revision_queue_does_not_block_a_five_day_fresh_release():
+    days = [date(2026, 12, d) for d in range(1, 16)]
+    assets = {
+        day: SourceAsset(
+            day, "CHIRPS_V3_FINAL_RNL" if i < 10 else "CHIRPS_V3_PRELIM_SAT",
+            "https://data.chc.ucsb.edu/test.tif",
+        )
+        for i, day in enumerate(days)
+    }
+    old = dict.fromkeys(days[:10], "CHIRPS_V3_PRELIM_SAT")
+    selected, missing, skipped = select_assets(days, FakeCatalog(assets), old, max_dates=10)
+    assert [a.day for a in selected] == days[10:] + days[:5]
+    assert not missing
+    assert skipped == days[5:10]
