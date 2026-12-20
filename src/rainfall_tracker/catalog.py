@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -7,6 +8,13 @@ from datetime import date
 from urllib.parse import urljoin, urlparse
 
 import requests
+
+LOGGER = logging.getLogger(__name__)
+
+
+class CatalogUnavailable(RuntimeError):
+    """A bounded catalog request exhausted its retries."""
+
 
 APPROVED_HOST = "data.chc.ucsb.edu"
 FINAL_COG_ROOT = (
@@ -66,6 +74,7 @@ class CatalogClient:
         self.session = session or requests.Session()
         self.session.headers["User-Agent"] = "malaysia-rainfall-tracker/0.1"
         self._cache: dict[str, dict[date, str]] = {}
+        self._year_cache: dict[int, tuple[dict[date, str], dict[date, str]]] = {}
 
     def _listing(self, base_url: str) -> dict[date, str]:
         if base_url in self._cache:
@@ -89,13 +98,26 @@ class CatalogClient:
                 last_error = exc
                 if attempt + 1 < self.attempts:
                     time.sleep(min(2**attempt, 8))
-        raise RuntimeError(f"Could not read CHIRPS catalog {base_url}") from last_error
+        raise CatalogUnavailable(f"Could not read CHIRPS catalog {base_url}") from last_error
 
     def assets_for_year(self, year: int) -> tuple[dict[date, str], dict[date, str]]:
-        final = self._listing(f"{FINAL_COG_ROOT}{year}/")
-        if not final:
-            final = self._listing(f"{FINAL_TIF_ROOT}{year}/")
-        prelim = self._listing(f"{PRELIM_TIF_ROOT}{year}/")
+        if year in self._year_cache:
+            return self._year_cache[year]
+        errors: list[CatalogUnavailable] = []
+
+        def read(root: str) -> dict[date, str]:
+            try:
+                return self._listing(f"{root}{year}/")
+            except CatalogUnavailable as exc:
+                errors.append(exc)
+                LOGGER.warning("Rainfall source unavailable: %s", exc)
+                return {}
+
+        final = read(FINAL_COG_ROOT) or read(FINAL_TIF_ROOT)
+        prelim = read(PRELIM_TIF_ROOT)
+        if errors and not (final or prelim):
+            raise CatalogUnavailable(f"No usable CHIRPS catalog for {year}") from errors[-1]
+        self._year_cache[year] = final, prelim
         return final, prelim
 
     def preferred_asset(self, day: date) -> SourceAsset | None:
