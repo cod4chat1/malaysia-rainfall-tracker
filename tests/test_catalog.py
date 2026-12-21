@@ -93,3 +93,106 @@ def test_no_usable_catalog_raises_instead_of_quiet_no_data(monkeypatch):
     monkeypatch.setattr(client, "_listing", listing)
     with pytest.raises(CatalogUnavailable, match="No usable"):
         client.assets_for_year(2026)
+
+class _HeadReply:
+    def __init__(self, code, mime="image/tiff"):
+        self.status_code = code
+        self.headers = {"Content-Type": mime}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class _DatedResponse:
+    def __init__(self, replies):
+        self.headers = {}
+        self.replies = iter(replies)
+        self.calls = []
+
+    def head(self, url, *, timeout, allow_redirects):
+        assert timeout == 10
+        assert not allow_redirects
+        self.calls.append(url)
+        return next(self.replies)
+
+
+def _offline_catalog(client, monkeypatch):
+    from rainfall_tracker.catalog import CatalogUnavailable
+
+    calls = []
+
+    def fail(url):
+        calls.append(url)
+        raise CatalogUnavailable("fixture unavailable")
+
+    monkeypatch.setattr(client, "_listing", fail)
+    return calls
+
+
+def test_exact_fallback_prefers_official_final_then_prelim(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient, FINAL_TIF_ROOT, PRELIM_TIF_ROOT
+
+    session = _DatedResponse([_HeadReply(200), _HeadReply(404), _HeadReply(200)])
+    client = CatalogClient(session=session)
+    calls = _offline_catalog(client, monkeypatch)
+    first = client.preferred_asset(date(2026, 11, 11))
+    second = client.preferred_asset(date(2026, 12, 15))
+    assert first == SourceAsset(
+        date(2026, 11, 11), "CHIRPS_V3_FINAL_RNL",
+        FINAL_TIF_ROOT + "2026/chirps-v3.0.rnl.2026.11.11.tif"
+    )
+    assert second == SourceAsset(
+        date(2026, 12, 15), "CHIRPS_V3_PRELIM_SAT",
+        PRELIM_TIF_ROOT + "2026/chirps-v3.0.prelim.2026.12.15.tif"
+    )
+    assert len(calls) == 3 and len(session.calls) == 3
+
+
+def test_exact_fallback_missing_or_already_preliminary(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient
+
+    session = _DatedResponse([_HeadReply(404), _HeadReply(404), _HeadReply(404)])
+    client = CatalogClient(session=session)
+    _offline_catalog(client, monkeypatch)
+    assert not client.preferred_asset(date(2026, 12, 16))
+    assert not client.preferred_asset(
+        date(2026, 12, 15), existing_status="CHIRPS_V3_PRELIM_SAT"
+    )
+    assert len(session.calls) == 3
+
+
+@pytest.mark.parametrize("code,mime", [(429, "text/html"), (301, "image/tiff"), (200, "text/html")])
+def test_direct_failure_does_not_mislabel_access_problem_as_missing(monkeypatch, code, mime):
+    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable
+
+    session = _DatedResponse([_HeadReply(code, mime), _HeadReply(404)])
+    client = CatalogClient(session=session)
+    _offline_catalog(client, monkeypatch)
+    with pytest.raises(CatalogUnavailable, match="Dated CHIRPS|rate-limited"):
+        client.preferred_asset(date(2026, 12, 15))
+    assert len(session.calls) == (1 if code == 429 else 2)
+
+
+def test_dated_probe_cap_is_explicit_and_makes_no_extra_request(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient, DatedProbeLimitReached
+
+    session = _DatedResponse([])
+    client = CatalogClient(session=session)
+    _offline_catalog(client, monkeypatch)
+    client._probe_count = client._probe_limit
+    with pytest.raises(DatedProbeLimitReached):
+        client.preferred_asset(date(2026, 12, 15))
+    assert session.calls == []
+
+def test_verified_prelim_can_fill_blank_when_exact_final_has_transport_error(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient
+
+    session = _DatedResponse([_HeadReply(503), _HeadReply(200)])
+    client = CatalogClient(session=session)
+    _offline_catalog(client, monkeypatch)
+    asset = client.preferred_asset(date(2026, 12, 15))
+    assert asset is not None and asset.status == "CHIRPS_V3_PRELIM_SAT"
+    assert len(session.calls) == 2
