@@ -77,6 +77,8 @@ def _download(
                 allow_redirects=False,
                 headers={"User-Agent": "malaysia-rainfall-tracker/0.1"},
             ) as response:
+                if response.status_code == 429:
+                    raise RuntimeError(f"CHIRPS limited downloads: {url}")
                 response.raise_for_status()
                 declared = int(response.headers.get("Content-Length", "0") or 0)
                 if declared:
