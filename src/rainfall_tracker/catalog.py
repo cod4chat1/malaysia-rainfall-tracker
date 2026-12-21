@@ -84,6 +84,7 @@ class CatalogClient:
         self._cache: dict[str, dict[date, str]] = {}
         self._year_cache: dict[int, tuple[dict[date, str], dict[date, str]]] = {}
         self._unavailable_years: set[int] = set()
+        self._unavailable_prelim_years: set[int] = set()
         # Repeated per-day endpoint errors must not turn a short outage into a storm.
         self._probe_limit = 24
         self._probe_count = 0
@@ -132,6 +133,8 @@ class CatalogClient:
                 raise
             except CatalogUnavailable as exc:
                 errors.append(exc)
+                if root == PRELIM_TIF_ROOT:
+                    self._unavailable_prelim_years.add(year)
                 LOGGER.warning("Rainfall source unavailable: %s", exc)
                 return {}
 
@@ -210,6 +213,8 @@ class CatalogClient:
             return SourceAsset(day, "CHIRPS_V3_FINAL_RNL", final[day])
         if day in prelim:
             return SourceAsset(day, "CHIRPS_V3_PRELIM_SAT", prelim[day])
+        if not existing_status and day.year in self._unavailable_prelim_years:
+            return self._dated_tiff(day, PRELIM_TIF_ROOT, "prelim", "CHIRPS_V3_PRELIM_SAT")
         return None
 
 
