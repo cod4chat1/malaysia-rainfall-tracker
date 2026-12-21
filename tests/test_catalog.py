@@ -196,3 +196,22 @@ def test_verified_prelim_can_fill_blank_when_exact_final_has_transport_error(mon
     asset = client.preferred_asset(date(2026, 12, 15))
     assert asset is not None and asset.status == "CHIRPS_V3_PRELIM_SAT"
     assert len(session.calls) == 2
+
+def test_healthy_historical_final_catalog_does_not_hide_prelim_outage(monkeypatch):
+    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable, FINAL_COG_ROOT
+
+    old = date(2026, 11, 12)
+    recent = date(2026, 12, 15)
+    session = _DatedResponse([_HeadReply(200)])
+    client = CatalogClient(session=session)
+
+    def listing(url):
+        if url.startswith(FINAL_COG_ROOT):
+            return {old: url + "verified-existing.cog"}
+        raise CatalogUnavailable("preliminary listing unavailable")
+
+    monkeypatch.setattr(client, "_listing", listing)
+    assert client.preferred_asset(old).status == "CHIRPS_V3_FINAL_RNL"
+    assert client.preferred_asset(recent).status == "CHIRPS_V3_PRELIM_SAT"
+    assert client.preferred_asset(recent, existing_status="CHIRPS_V3_PRELIM_SAT") is None
+    assert len(session.calls) == 1 and "/prelim/sat/" in session.calls[0]
