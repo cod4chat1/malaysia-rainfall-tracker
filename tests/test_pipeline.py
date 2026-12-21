@@ -10,7 +10,7 @@ class FakeCatalog:
     def __init__(self, assets):
         self.assets = assets
 
-    def preferred_asset(self, day):
+    def preferred_asset(self, day, *, existing_status=None):
         return self.assets.get(day)
 
 
