@@ -95,7 +95,6 @@ jobs:
         uses: actions/github-script@v7
         env:
           JOB_STATUS: ${{ job.status }}
-          SPREADSHEET_ID: ${{ secrets.GOOGLE_SPREADSHEET_ID }}
         with:
           script: |
             const fs = require("fs");
@@ -104,8 +103,6 @@ jobs:
             const succeeded = process.env.JOB_STATUS === "success";
             const runUrl =
               `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-            const sheetUrl =
-              `https://docs.google.com/spreadsheets/d/${process.env.SPREADSHEET_ID}/edit`;
             const timestamp = new Intl.DateTimeFormat("en-CA", {
               timeZone: "Asia/Kuala_Lumpur",
               dateStyle: "medium",
@@ -166,7 +163,6 @@ jobs:
               "",
               `- Completed: ${timestamp} Malaysia time`,
               ...details,
-              `- [Rainfall Google Sheet](${sheetUrl})`,
               `- [Workflow run](${runUrl})`,
             ].join("\n");
 
