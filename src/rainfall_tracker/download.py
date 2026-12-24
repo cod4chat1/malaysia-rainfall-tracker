@@ -12,7 +12,7 @@ import requests
 from rasterio.transform import Affine
 from rasterio.windows import Window
 
-from .catalog import validate_source_url
+from .catalog import CatalogRateLimited, validate_source_url
 from .weights import GRID_HEIGHT, GRID_NORTH, GRID_RESOLUTION, GRID_WEST, GRID_WIDTH
 
 
@@ -78,7 +78,7 @@ def _download(
                 headers={"User-Agent": "malaysia-rainfall-tracker/0.1"},
             ) as response:
                 if response.status_code == 429:
-                    raise RuntimeError(f"CHIRPS limited downloads: {url}")
+                    raise CatalogRateLimited(f"CHIRPS limited downloads: {url}")
                 response.raise_for_status()
                 declared = int(response.headers.get("Content-Length", "0") or 0)
                 if declared:

@@ -62,7 +62,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m rainfall_tracker.cli run 2>&1 | tee rainfall-run.log
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            flags+=(--defer-source)
+          fi
+          python -m rainfall_tracker.cli run "${flags[@]}" 2>&1 | tee rainfall-run.log
         env:
           PYTHONPATH: src
       - name: Historical backfill
@@ -98,8 +102,6 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const succeeded = process.env.JOB_STATUS === "success";
-            const icon = succeeded ? "[OK]" : "[FAILED]";
-            const outcome = succeeded ? "completed successfully" : "failed";
             const runUrl =
               `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const sheetUrl =
@@ -128,14 +130,26 @@ jobs:
               }
             }
 
-            if (
-              succeeded &&
-              summary &&
-              Number(summary.processed_dates ?? 0) === 0
-            ) {
-              console.log("No new rainfall data; GitHub alert skipped.");
+            const deferred = succeeded && summary?.outcome === "source_deferred";
+            const partial = succeeded && summary?.outcome === "partial_source_deferred";
+            const stale = succeeded && summary?.stale === true;
+            const cutoff = summary?.latest_observed_date || "unknown";
+            if (deferred || partial || stale) {
+              const label = deferred ? "Rainfall source deferred" : partial
+                ? "Rainfall partially updated; Preliminary source deferred" : "Rainfall data stale";
+              core.warning(`${label}; latest observation: ${cutoff}`);
+              await core.summary.addHeading(label).addRaw(
+                `Latest observation: ${cutoff}. ${deferred
+                  ? "No rainfall records changed." : "Some requested observations remain unverified."}`
+              ).write();
+            }
+            if (succeeded && summary?.processed_dates === 0) {
+              console.log("No material rainfall update; GitHub alert skipped.");
               return;
             }
+            const icon = succeeded ? "[OK]" : "[FAILED]";
+            const outcome = partial ? "published verified readings; some dates remain unverified"
+              : succeeded ? "completed successfully" : "failed";
 
             const details = summary ? [
               `- Requested dates: ${summary.requested_dates ?? 0}`,

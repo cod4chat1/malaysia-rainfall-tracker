@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from .catalog import CatalogClient
+from .catalog import CatalogClient, CatalogUnavailable, is_transient_source_error
 from .config import Settings
 from .constants import STATE_ORDER
 from .pipeline import date_range, default_date_range, process_assets, select_assets
@@ -50,6 +50,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--end-date", type=_day)
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--max-dates", type=int)
+    run.add_argument("--defer-source", action="store_true", help=argparse.SUPPRESS)
 
     backfill = sub.add_parser("backfill", help="Process a bounded historical range")
     backfill.add_argument("--start-date", required=True, type=_day)
@@ -95,6 +96,17 @@ def _records_json(records) -> str:
     return json.dumps(values, indent=2)
 
 
+def _freshness(days, observed) -> dict:
+    latest = max(observed, default=None)
+    # An ordinary preliminary release can lag several days (pentad cadence).
+    # After eight missing days surface the cutoff, not a generic run failure.
+    lag = (max(days) - latest).days if latest else None
+    return {
+        "latest_observed_date": latest.isoformat() if latest else None,
+        "stale": latest is None or lag >= 8,
+    }
+
+
 def _run(args: argparse.Namespace, settings: Settings) -> int:
     started = datetime.now(UTC)
     run_id = str(uuid.uuid4())
@@ -110,14 +122,36 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
     else:
         statuses = {day: None for day in days}
     catalog = CatalogClient(timeout_seconds=settings.request_timeout_seconds)
-    selected, missing, skipped = select_assets(
-        days,
-        catalog,
-        statuses,
-        max_dates=max_dates,
-    )
-    weights = load_weights(settings.weights_path, boundary_path=settings.boundary_path)
-    records = process_assets(selected, weights, settings)
+    can_defer = args.command == "run" and args.defer_source and not dry_run
+    try:
+        selected, missing, skipped = select_assets(
+            days,
+            catalog,
+            statuses,
+            max_dates=max_dates,
+        )
+        unresolved_preliminary = catalog.unresolved_preliminary(missing + skipped, statuses)
+        if unresolved_preliminary and not can_defer:
+            raise CatalogUnavailable("CHIRPS Preliminary catalog could not confirm requested dates")
+        weights = load_weights(settings.weights_path, boundary_path=settings.boundary_path)
+        records = process_assets(selected, weights, settings)
+    except (CatalogUnavailable, RuntimeError) as exc:
+        if not can_defer or not is_transient_source_error(exc):
+            raise
+        print("CHIRPS temporarily unavailable; rainfall records unchanged.", file=sys.stderr)
+        print(json.dumps({
+            "outcome": "source_deferred",
+            "requested_dates": len(days),
+            "processed_dates": 0,
+            "records": 0,
+            "unchecked_dates": len(days),
+            **_freshness(days, (day for day, status in statuses.items() if status)),
+        }, sort_keys=True), file=sys.stderr)
+        return 0
+    if args.command == "smoke" and len(records) != len(STATE_ORDER):
+        raise RuntimeError("Smoke requires one complete set of 16 state readings")
+    if records and len(records) % len(STATE_ORDER) != 0:
+        return 2
     records_by_day = {record.day: record.data_status for record in records}
     preliminary_dates = sum(
         status == "CHIRPS_V3_PRELIM_SAT" for status in records_by_day.values()
@@ -128,13 +162,15 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
     if dry_run:
         print(_records_json(records))
     elif store:
-        store.write_records(records)
-        store.rebuild_months({record.day.replace(day=1) for record in records})
         if records:
+            store.write_records(records)
+            store.rebuild_months({record.day.replace(day=1) for record in records})
             store.refresh_dashboard(settings.weights_path)
         finished = datetime.now(UTC)
         store.prune_quality_logs(now=finished)
-        result = "success" if records else "no_new_data"
+        result = (
+            "partial_source_deferred" if records else "source_deferred"
+        ) if unresolved_preliminary else ("success" if records else "no_new_data")
         store.append_quality(
             [
                 run_id,
@@ -145,7 +181,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                 len({record.day for record in records}),
                 preliminary_dates,
                 final_dates,
-                len(missing),
+                len(set(missing) - unresolved_preliminary),
                 0,
                 store.request_count + 1,
                 result,
@@ -154,12 +190,17 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
     print(
         json.dumps(
             {
+                "outcome": (
+                    "partial_source_deferred" if records else "source_deferred"
+                ) if unresolved_preliminary else ("updated" if records else "no_new_data"),
+                "preliminary_dates_unverified": len(unresolved_preliminary),
+                **_freshness(days, (*records_by_day, *(day for day, status in statuses.items() if status))),
                 "requested_dates": len(days),
                 "processed_dates": len({record.day for record in records}),
                 "preliminary_dates": preliminary_dates,
                 "final_dates": final_dates,
                 "records": len(records),
-                "missing_dates": len(missing),
+                "missing_dates": len(set(missing) - unresolved_preliminary),
                 "skipped_dates": len(skipped),
                 "dry_run": dry_run,
             },
@@ -167,8 +208,6 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         ),
         file=sys.stderr,
     )
-    if records and len(records) % len(STATE_ORDER) != 0:
-        return 2
     return 0
 
 

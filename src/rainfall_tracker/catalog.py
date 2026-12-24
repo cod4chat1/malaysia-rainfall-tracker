@@ -24,6 +24,22 @@ class DatedProbeLimitReached(CatalogUnavailable):
     """Bounded exact-object checks are exhausted for this invocation."""
 
 
+def is_transient_source_error(error: BaseException | None) -> bool:
+    # Only expected publisher transport failures are deferrable. Never
+    # defer TLS validation, invalid source content, local I/O or Sheets errors.
+    while error is not None:
+        if isinstance(error, CatalogRateLimited):
+            return True
+        if isinstance(error, requests.exceptions.SSLError):
+            return False
+        if isinstance(error, (requests.Timeout, requests.ConnectionError)):
+            return True
+        if isinstance(error, requests.HTTPError) and error.response is not None:
+            return error.response.status_code in (500, 502, 503, 504)
+        error = error.__cause__
+    return False
+
+
 APPROVED_HOST = "data.chc.ucsb.edu"
 FINAL_COG_ROOT = (
     "https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily/final/rnl/cogs/"
@@ -84,7 +100,8 @@ class CatalogClient:
         self._cache: dict[str, dict[date, str]] = {}
         self._year_cache: dict[int, tuple[dict[date, str], dict[date, str]]] = {}
         self._unavailable_years: set[int] = set()
-        self._unavailable_prelim_years: set[int] = set()
+        self._prelim_errors: dict[int, CatalogUnavailable] = {}
+        self._verified_dated_days: set[date] = set()
         # Repeated per-day endpoint errors must not turn a short outage into a storm.
         self._probe_limit = 24
         self._probe_count = 0
@@ -134,7 +151,7 @@ class CatalogClient:
             except CatalogUnavailable as exc:
                 errors.append(exc)
                 if root == PRELIM_TIF_ROOT:
-                    self._unavailable_prelim_years.add(year)
+                    self._prelim_errors[year] = exc
                 LOGGER.warning("Rainfall source unavailable: %s", exc)
                 return {}
 
@@ -168,6 +185,7 @@ class CatalogClient:
                 mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 if mime not in ("image/tiff", "image/geotiff", "application/octet-stream"):
                     raise CatalogUnavailable(f"Dated CHIRPS endpoint did not return a TIFF: {url}")
+                self._verified_dated_days.add(day)
                 LOGGER.info("Dated rainfall object verified: %s", url)
                 return SourceAsset(day, product, url)
         except requests.RequestException as exc:
@@ -213,9 +231,27 @@ class CatalogClient:
             return SourceAsset(day, "CHIRPS_V3_FINAL_RNL", final[day])
         if day in prelim:
             return SourceAsset(day, "CHIRPS_V3_PRELIM_SAT", prelim[day])
-        if not existing_status and day.year in self._unavailable_prelim_years:
+        if not existing_status and day.year in self._prelim_errors:
             return self._dated_tiff(day, PRELIM_TIF_ROOT, "prelim", "CHIRPS_V3_PRELIM_SAT")
         return None
+
+
+    def unresolved_preliminary(
+        self, candidates: list[date], existing_statuses: dict[date, str | None]
+    ) -> set[date]:
+        """A transport failure is not evidence that a new daily release is absent."""
+        unresolved: set[date] = set()
+        for day in candidates:
+            error = self._prelim_errors.get(day.year)
+            if error is None or existing_statuses.get(day) or day in self._verified_dated_days:
+                continue
+            final, preliminary = self._year_cache.get(day.year, ({}, {}))
+            if day in final or day in preliminary:
+                continue
+            if not is_transient_source_error(error):
+                raise error
+            unresolved.add(day)
+        return unresolved
 
 
 def should_process(existing_status: str | None, asset: SourceAsset | None) -> bool:
