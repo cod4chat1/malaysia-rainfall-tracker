@@ -194,7 +194,9 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                     "partial_source_deferred" if records else "source_deferred"
                 ) if unresolved_preliminary else ("updated" if records else "no_new_data"),
                 "preliminary_dates_unverified": len(unresolved_preliminary),
-                **_freshness(days, (*records_by_day, *(day for day, status in statuses.items() if status))),
+                **_freshness(
+                    days, (*records_by_day, *(day for day, status in statuses.items() if status))
+                ),
                 "requested_dates": len(days),
                 "processed_dates": len({record.day for record in records}),
                 "preliminary_dates": preliminary_dates,

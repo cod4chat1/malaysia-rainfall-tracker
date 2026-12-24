@@ -32,7 +32,7 @@ def is_transient_source_error(error: BaseException | None) -> bool:
             return True
         if isinstance(error, requests.exceptions.SSLError):
             return False
-        if isinstance(error, (requests.Timeout, requests.ConnectionError)):
+        if isinstance(error, requests.Timeout | requests.ConnectionError):
             return True
         if isinstance(error, requests.HTTPError) and error.response is not None:
             return error.response.status_code in (500, 502, 503, 504)

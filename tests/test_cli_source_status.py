@@ -65,7 +65,9 @@ def test_smoke_with_no_measurements_fails(setup, monkeypatch):
 def test_missing_preliminary_not_reported_as_healthy_no_data(setup, monkeypatch, capsys):
     catalog = SimpleNamespace(unresolved_preliminary=lambda *args: {date(2026, 12, 23)})
     monkeypatch.setattr(cli, "CatalogClient", lambda **kwargs: catalog)
-    monkeypatch.setattr(cli, "select_assets", lambda *args, **kwargs: ([], [date(2026, 12, 23)], []))
+    monkeypatch.setattr(
+        cli, "select_assets", lambda *args, **kwargs: ([], [date(2026, 12, 23)], [])
+    )
     monkeypatch.setattr(cli, "process_assets", lambda *args: ())
     # The audit log is permitted, but the tracker does not call write_records for empties.
     history = SimpleNamespace(
@@ -93,7 +95,7 @@ def test_already_recorded_date_not_reported_as_unknown_preliminary(status):
 
 
 def test_catalog_transport_marks_only_unverified_blank_dates(monkeypatch):
-    from rainfall_tracker.catalog import CatalogClient, FINAL_COG_ROOT
+    from rainfall_tracker.catalog import FINAL_COG_ROOT, CatalogClient
 
     known, missing = date(2026, 11, 12), date(2026, 12, 23)
     client = CatalogClient()

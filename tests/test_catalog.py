@@ -133,7 +133,7 @@ def _offline_catalog(client, monkeypatch):
 
 
 def test_exact_fallback_prefers_official_final_then_prelim(monkeypatch):
-    from rainfall_tracker.catalog import CatalogClient, FINAL_TIF_ROOT, PRELIM_TIF_ROOT
+    from rainfall_tracker.catalog import FINAL_TIF_ROOT, PRELIM_TIF_ROOT, CatalogClient
 
     session = _DatedResponse([_HeadReply(200), _HeadReply(404), _HeadReply(200)])
     client = CatalogClient(session=session)
@@ -198,7 +198,7 @@ def test_verified_prelim_can_fill_blank_when_exact_final_has_transport_error(mon
     assert len(session.calls) == 2
 
 def test_healthy_historical_final_catalog_does_not_hide_prelim_outage(monkeypatch):
-    from rainfall_tracker.catalog import CatalogClient, CatalogUnavailable, FINAL_COG_ROOT
+    from rainfall_tracker.catalog import FINAL_COG_ROOT, CatalogClient, CatalogUnavailable
 
     old = date(2026, 11, 12)
     recent = date(2026, 12, 15)
