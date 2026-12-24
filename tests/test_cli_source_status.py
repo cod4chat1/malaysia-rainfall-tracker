@@ -17,7 +17,8 @@ def setup(monkeypatch):
         write_records=lambda *args: pytest.fail("unexpected rainfall write"),
     )
     monkeypatch.setattr(cli, "_resolve_days", lambda *_: [recorded, requested])
-    monkeypatch.setattr(cli, "CatalogClient", lambda **_: object())
+    catalog = SimpleNamespace(unresolved_preliminary=lambda *args: set())
+    monkeypatch.setattr(cli, "CatalogClient", lambda **_: catalog)
     monkeypatch.setattr(cli.Settings, "from_env", lambda: SimpleNamespace(
         max_dates_per_run=10,
         max_sheets_requests=50,
