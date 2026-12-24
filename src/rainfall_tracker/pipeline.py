@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
 from .aggregate import aggregate_state
-from .catalog import CatalogClient, SourceAsset, should_process
+from .catalog import CatalogClient, DatedProbeLimitReached, SourceAsset, should_process
 from .config import Settings
 from .constants import CALENDAR_START
 from .download import DownloadBudget, read_raster_window
@@ -52,9 +52,22 @@ def select_assets(
     revisions: list[SourceAsset] = []
     missing: list[date] = []
     skipped: list[date] = []
-    for day in days:
-        asset = catalog.preferred_asset(day)
-        if asset is None:
+    # Check new dates before optional revisions; a fallback request cap must not
+    # be consumed solely by already-populated preliminary dates.
+    ordered = sorted(days, key=lambda day: bool(existing_statuses.get(day)))
+    for index, day in enumerate(ordered):
+        status = existing_statuses.get(day)
+        if status == "CHIRPS_V3_FINAL_RNL":
+            skipped.append(day)
+            continue
+        try:
+            asset = catalog.preferred_asset(day, existing_status=status)
+        except DatedProbeLimitReached:
+            skipped.extend(ordered[index:])
+            break
+        if asset is None and status:
+            skipped.append(day)
+        elif asset is None:
             missing.append(day)
         elif should_process(existing_statuses.get(day), asset):
             target = revisions if existing_statuses.get(day) else fresh
