@@ -215,3 +215,46 @@ def test_healthy_historical_final_catalog_does_not_hide_prelim_outage(monkeypatc
     assert client.preferred_asset(recent).status == "CHIRPS_V3_PRELIM_SAT"
     assert client.preferred_asset(recent, existing_status="CHIRPS_V3_PRELIM_SAT") is None
     assert len(session.calls) == 1 and "/prelim/sat/" in session.calls[0]
+
+
+@pytest.mark.parametrize(
+    "first_body",
+    [
+        "<html><title>Service unavailable</title>Try later</html>",
+        "",
+        '<title>Index of /elsewhere/</title><a href="../">Parent Directory</a>',
+        '<title>Index of /fixture/2026/</title><a href="../">Home</a>',
+    ],
+)
+def test_http_ok_non_catalog_is_deferred_not_cached(first_body):
+    from rainfall_tracker.catalog import (
+        CatalogClient,
+        CatalogUnrecognized,
+        is_transient_source_error,
+    )
+
+    url = "https://data.chc.ucsb.edu/fixture/2026/"
+    valid_empty = (
+        '<title>Index of /fixture/2026/</title>'
+        '<a href="../">Parent Directory</a>'
+    )
+
+    class ListingSession:
+        headers = {}
+        calls = 0
+
+        def get(self, actual_url, **kwargs):
+            assert actual_url == url
+            assert not kwargs["allow_redirects"]
+            self.calls += 1
+            body = first_body if self.calls == 1 else valid_empty
+            return type("Reply", (), {"status_code": 200, "text": body})()
+
+    session = ListingSession()
+    client = CatalogClient(session=session)
+    with pytest.raises(CatalogUnrecognized) as caught:
+        client._listing(url)
+    assert is_transient_source_error(caught.value)
+    assert client._listing(url) == {}
+    assert client._listing(url) == {}
+    assert session.calls == 2
