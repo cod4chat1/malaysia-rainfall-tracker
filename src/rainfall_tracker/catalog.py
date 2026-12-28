@@ -20,15 +20,19 @@ class CatalogRateLimited(CatalogUnavailable):
     """Publisher requested that all requests to this host stop for this run."""
 
 
+class CatalogUnrecognized(CatalogUnavailable):
+    """An HTTP 200 response did not contain a recognizable directory listing."""
+
+
 class DatedProbeLimitReached(CatalogUnavailable):
     """Bounded exact-object checks are exhausted for this invocation."""
 
 
 def is_transient_source_error(error: BaseException | None) -> bool:
-    # Only expected publisher transport failures are deferrable. Never
-    # defer TLS validation, invalid source content, local I/O or Sheets errors.
+    # Only expected publisher availability failures are deferrable. Never
+    # defer TLS validation, invalid rainfall assets, local I/O or Sheets errors.
     while error is not None:
-        if isinstance(error, CatalogRateLimited):
+        if isinstance(error, CatalogRateLimited | CatalogUnrecognized):
             return True
         if isinstance(error, requests.exceptions.SSLError):
             return False
@@ -62,6 +66,21 @@ def validate_source_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.hostname != APPROVED_HOST:
         raise ValueError(f"Unapproved source URL: {url}")
+
+
+def is_empty_directory_index(html: str, base_url: str) -> bool:
+    # Require the requested directory path and an index navigation marker,
+    # not merely an HTTP success or a page with no links.
+    path = re.escape(urlparse(base_url).path)
+    index_title = rf"<(title|h1)\b[^>]*>\s*Index of\s+{path}\s*</\1\s*>"
+    parent_link = (
+        r"""href\s*=\s*["'](?:\.\./|/[^"']*/?)["'][^>]*>"""
+        r"\s*Parent Directory\s*</a\s*>"
+    )
+    return bool(
+        re.search(index_title, html, re.IGNORECASE)
+        and re.search(parent_link, html, re.IGNORECASE)
+    )
 
 
 def parse_directory_listing(html: str, base_url: str) -> dict[date, str]:
@@ -130,6 +149,8 @@ class CatalogClient:
                         f"Unexpected CHIRPS catalog HTTP {response.status_code}: {base_url}"
                     )
                 result = parse_directory_listing(response.text, base_url)
+                if not result and not is_empty_directory_index(response.text, base_url):
+                    raise CatalogUnrecognized(f"Unrecognized CHIRPS directory index: {base_url}")
                 self._cache[base_url] = result
                 return result
             except requests.RequestException as exc:
